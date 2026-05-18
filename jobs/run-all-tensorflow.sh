@@ -3,7 +3,6 @@
 #SBATCH --partition=rome
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=16
 #SBATCH --time=01:00:00
 #SBATCH --output=jobs/logs/%x-%j.out
 #SBATCH --error=jobs/logs/%x-%j.err
@@ -17,9 +16,9 @@
 #   ssh -NL 6006:localhost:6006 <user>@snellius.surf.nl
 #
 # Switching to GPU (requires `uv add tensorflow[and-cuda]` first):
-#   #SBATCH --partition=gpu_a100
-#   #SBATCH --gpus=1
-#   #SBATCH --cpus-per-task=18      # gpu_a100 allows ~18 CPUs / GPU
+#SBATCH --partition=gpu_a100
+#SBATCH --gpus=1
+#SBATCH --cpus-per-task=18      # gpu_a100 allows ~18 CPUs / GPU
 #
 # Logs go to jobs/logs/<jobname>-<jobid>.{out,err}; the directory is created
 # below if it does not yet exist.
