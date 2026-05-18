@@ -8,9 +8,9 @@ dependencies = [
     "numba>=0.65.1",
     "numpy>=2.2.6",
     "scikit-learn>=1.7.2",
-    "tensorflow>=2.21.0",
     "setuptools>=70.0,<80.0",
     "tensorboard>=2.20.0",
+    "tensorflow[and-cuda]>=2.21.0",
 ]
 
 [dependency-groups]
