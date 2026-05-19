@@ -22,12 +22,19 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation, PillowWriter
 
 import tensorflow as tf
 import keras
 from keras import backend as K
 
 from utils import D4Symmetry, AlgReconstruction, D4AntiSymmetry
+
+c = np.array([[0,0], [1,0],
+              [0,1], [-1,0],
+              [0,-1], [1,1],
+              [-1,1], [-1,-1],
+              [1,-1]])
 
 # ──────────────────────────────────────────────
 # Helpers — must match training definitions
@@ -47,6 +54,12 @@ def normalize(f):
     norm = np.sum(f, axis=1, keepdims=True)
     return f / norm, norm
 
+def f_to_velocity(f, nx, ny, Q=9):
+    """Calculates velocity and density from the seperate distributions"""
+    rho = np.sum(f, axis=1)
+    ux = np.einsum('ij,j->i', f, c[:, 0]) / rho
+    uy = np.einsum('ij,j->i', f, c[:, 1]) / rho
+    return ux.reshape(nx, ny), uy.reshape(nx, ny), rho.reshape(nx, ny)
 
 # ──────────────────────────────────────────────
 # Argument parsing

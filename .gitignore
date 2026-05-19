@@ -14,3 +14,5 @@ __pycache__/
 artifacts-run-all-tensorflow/
 
 output/
+
+eval_results/
