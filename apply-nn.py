@@ -79,6 +79,10 @@ def parse_args():
                    help="Directory where evaluation plots and CSV are saved")
     p.add_argument("--batch-size", type=int, default=512,
                    help="Batch size for model.predict()")
+    p.add_argument("--animate", action="store_true", default=False,
+                   help="Produce a GIF of the NN-predicted velocity field")
+    p.add_argument( "--update-steps", type=int, default=25,
+                   help="Update the GIF every N simulation steps")
     return p.parse_args()
 
 
