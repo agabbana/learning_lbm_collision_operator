@@ -27,7 +27,7 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 import tensorflow as tf
 import keras
 from keras import backend as K
-
+from numba import njit
 from utils import D4Symmetry, AlgReconstruction, D4AntiSymmetry
 
 c = np.array([[0,0], [1,0],
@@ -36,6 +36,19 @@ c = np.array([[0,0], [1,0],
               [-1,1], [-1,-1],
               [1,-1]])
 
+w = np.array([4/9,
+              1/9, 1/9, 1/9, 1/9,
+              1/36, 1/36, 1/36, 1/36])
+
+@njit
+def equilibrium(rho, ux, uy):
+    Nx, Ny = rho.shape
+    feq  = np.zeros((Nx, Ny, 9))
+    usqr = ux**2 + uy**2
+    for i in range(9):
+        cu = c[i, 0]*ux + c[i, 1]*uy
+        feq[:,:,i] = w[i]*rho*(1.0 + 3.0*cu + 4.5*cu**2 - 1.5*usqr)
+    return feq
 # ──────────────────────────────────────────────
 # Helpers — must match training definitions
 # ──────────────────────────────────────────────
@@ -54,12 +67,12 @@ def normalize(f):
     norm = np.sum(f, axis=1, keepdims=True)
     return f / norm, norm
 
-def f_to_velocity(f, nx, ny, Q=9):
+def f_to_velocity(f, Nx, Ny, Q=9):
     """Calculates velocity and density from the seperate distributions"""
     rho = np.sum(f, axis=1)
     ux = np.einsum('ij,j->i', f, c[:, 0]) / rho
     uy = np.einsum('ij,j->i', f, c[:, 1]) / rho
-    return ux.reshape(nx, ny), uy.reshape(nx, ny), rho.reshape(nx, ny)
+    return ux.reshape(Nx, Ny), uy.reshape(Nx, Ny), rho.reshape(Nx, Ny)
 
 # ──────────────────────────────────────────────
 # Argument parsing
@@ -81,10 +94,145 @@ def parse_args():
                    help="Batch size for model.predict()")
     p.add_argument("--animate", action="store_true", default=False,
                    help="Produce a GIF of the NN-predicted velocity field")
-    p.add_argument( "--update-steps", type=int, default=25,
+    p.add_argument("--gif-fps", type=int, default=5,
+                   help="Frames per second for the GIF animation")
+    p.add_argument("--update-steps", type=int, default=25,
                    help="Update the GIF every N simulation steps")
+    p.add_argument( "--anim-steps", type=int, default=5000,
+                    help="Total number of simulation steps to run for the animation")
     return p.parse_args()
 
+# Animation
+def make_animation(model, args):
+    """
+    Runs a full LBM simulation using the NN as the collision operator.
+    Saves a GIF frame every --update-steps steps.
+    Geometry matches lbm_karman-ng.py defaults.
+    """
+    print("\nRunning NN-driven simulation for animation ...")
+
+    # -- Simulation parameters (match lbm_karman-ng.py defaults) --
+    res    = 250
+    Nx     = int(round(2.2 * res))
+    Ny     = int(round(0.41 * res))
+    cx_cyl = int(round(0.2 * res))
+    cy_cyl = int(round(0.2 * res))
+    r_cyl  = int(round(0.05 * res))
+    U_inlet = 0.12
+    Re      = 150.0
+    D       = 2 * r_cyl
+    nu      = U_inlet * D / Re
+    tau     = 3.0 * nu + 0.5
+
+    print(f"  Grid: {Nx} x {Ny},  tau={tau:.4f},  nu={nu:.6f}")
+
+    # -- Obstacle mask --
+    x = np.arange(Nx)
+    y = np.arange(Ny)
+    X_grid, Y_grid = np.meshgrid(x, y, indexing='ij')
+    obstacle = (X_grid - cx_cyl)**2 + (Y_grid - cy_cyl)**2 <= r_cyl**2
+
+    # -- Initial conditions --
+    rho = np.ones((Nx, Ny))
+    ux  = np.full((Nx, Ny), U_inlet)
+    uy  = np.zeros((Nx, Ny))
+    uy += 0.001 * U_inlet * np.sin(2.0 * np.pi * Y_grid / Ny)
+    ux[obstacle] = 0.0;  uy[obstacle] = 0.0
+    ux[:, 0]     = 0.0;  uy[:, 0]     = 0.0
+    ux[:, -1]    = 0.0;  uy[:, -1]    = 0.0
+    
+    f = equilibrium(rho, ux, uy)
+
+    opp = np.array([0, 3, 4, 1, 2, 7, 8, 5, 6])
+
+    frames_ux   = []
+    frames_uy   = []
+    frame_steps = []
+
+    n_steps      = args.anim_steps
+    update_every = args.update_steps
+
+    for step in range(1, n_steps + 1):
+
+        # -- Macroscopic quantities --
+        rho = np.sum(f, axis=2)
+        ux  = np.sum(f * c[:, 0], axis=2) / rho
+        uy  = np.sum(f * c[:, 1], axis=2) / rho
+
+        # -- NN collision --
+        fpre      = f.reshape(-1, 9)
+        norm      = np.sum(fpre, axis=1, keepdims=True)
+        fpre_norm = fpre / norm
+        f_out_norm = model.predict(fpre_norm, batch_size=args.batch_size, verbose=0)
+        f_out = (f_out_norm * norm).reshape(Nx, Ny, 9)
+
+        # -- Bounce-back on obstacle --
+        for i in range(9):
+            f_out[obstacle, i] = f[obstacle, opp[i]]
+
+        # -- Streaming --
+        for i in range(9):
+            f[:, :, i] = np.roll(f_out[:, :, i], shift=c[i, 0], axis=0)
+            f[:, :, i] = np.roll(f[:, :, i],     shift=c[i, 1], axis=1)
+
+        # -- Wall bounce-back --
+        f[:, 0, 2]  = f_out[:, 0, 4]
+        f[:, 0, 5]  = f_out[:, 0, 7]
+        f[:, 0, 6]  = f_out[:, 0, 8]
+        f[:, -1, 4] = f_out[:, -1, 2]
+        f[:, -1, 7] = f_out[:, -1, 5]
+        f[:, -1, 8] = f_out[:, -1, 6]
+
+        # -- Outlet BC (Zou-He pressure) --
+        rho_out = 1.0
+        iy = slice(1, -1)
+        ux_out = (-1.0 + (f[-1, iy, 0] + f[-1, iy, 2] + f[-1, iy, 4]
+                          + 2.0*(f[-1, iy, 1] + f[-1, iy, 5] + f[-1, iy, 8])) / rho_out)
+        ux_out = np.clip(ux_out, 0.0, 0.5)
+        f[-1, iy, 3] = f[-1, iy, 1] - (2.0/3.0)*rho_out*ux_out
+        f[-1, iy, 7] = f[-1, iy, 5] + 0.5*(f[-1, iy, 2]-f[-1, iy, 4]) - (1.0/6.0)*rho_out*ux_out
+        f[-1, iy, 6] = f[-1, iy, 8] - 0.5*(f[-1, iy, 2]-f[-1, iy, 4]) - (1.0/6.0)*rho_out*ux_out
+        for yc in [0, Ny-1]:
+            f[-1, yc, 3] = f[-2, yc, 3]
+            f[-1, yc, 6] = f[-2, yc, 6]
+            f[-1, yc, 7] = f[-2, yc, 7]
+
+        # -- Inlet BC (Zou-He velocity) --
+        rho_in = (f[0,:,0]+f[0,:,2]+f[0,:,4]+2.0*(f[0,:,3]+f[0,:,6]+f[0,:,7])) / (1.0-U_inlet)
+        f[0,:,1] = f[0,:,3] + (2.0/3.0)*rho_in*U_inlet
+        f[0,:,5] = f[0,:,7] - 0.5*(f[0,:,2]-f[0,:,4]) + (1.0/6.0)*rho_in*U_inlet
+        f[0,:,8] = f[0,:,6] + 0.5*(f[0,:,2]-f[0,:,4]) + (1.0/6.0)*rho_in*U_inlet
+
+        # -- Collect frame --
+        if step % update_every == 0:
+            frames_ux.append(ux.copy())
+            frames_uy.append(uy.copy())
+            frame_steps.append(step)
+            print(f"  Frame saved at step {step}/{n_steps}")
+
+    # -- Build and save GIF --
+    U_max = U_inlet * 2.0
+    X, Y = np.meshgrid(np.arange(Nx), np.arange(Ny), indexing='ij')
+
+    fig, ax = plt.subplots(figsize=(10, 4), dpi=100)
+
+    def update(i):
+        ax.cla()
+        speed = np.sqrt(frames_ux[i]**2 + frames_uy[i]**2)
+        speed[obstacle] = np.nan
+        ax.imshow(speed.T, origin='lower', cmap='jet',
+                  vmin=0, vmax=U_max, aspect='auto', extent=[0, Nx, 0, Ny])
+        ux_i = frames_ux[i].copy();  ux_i[obstacle] = 0.0
+        uy_i = frames_uy[i].copy();  uy_i[obstacle] = 0.0
+        ax.streamplot(X.T, Y.T, ux_i.T, uy_i.T, density=0.5, color='w', linewidth=0.6)
+        ax.set_title(f"NN predicted velocity — step {frame_steps[i]}", fontsize=12)
+        ax.set_xlabel("x");  ax.set_ylabel("y")
+
+    anim     = FuncAnimation(fig, update, frames=len(frames_ux), interval=1000//args.gif_fps)
+    gif_path = os.path.join(args.out_dir, "nn_velocity_field.gif")
+    anim.save(gif_path, writer=PillowWriter(fps=args.gif_fps))
+    plt.close(fig)
+    print(f"  GIF saved to: {gif_path}")
 
 # ──────────────────────────────────────────────
 # Main
@@ -97,10 +245,11 @@ def main():
     # ── 1. Load model ──────────────────────────────────────────────────────
     K.set_floatx('float64')
     print(f"Loading model from: {args.model_path}")
-    model = keras.models.load_model(
-        args.model_path,
-        custom_objects={'rmsre': rmsre}
-    )
+    model = keras.models.load_model(args.model_path, custom_objects={
+        'rmsre': rmsre,
+        'D4Symmetry': D4Symmetry,
+        'AlgReconstruction': AlgReconstruction,
+        'D4AntiSymmetry': D4AntiSymmetry})
     model.summary()
 
     # ── 2. Discover data files ─────────────────────────────────────────────
@@ -251,6 +400,8 @@ def main():
           f"min: {max_err.min():.4e}  max: {max_err.max():.4e}")
     print("──────────────────────────────────────────────────\n")
 
+    if args.animate:
+        make_animation(model, args)
 
 if __name__ == "__main__":
     main()
